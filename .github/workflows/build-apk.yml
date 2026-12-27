@@ -1,0 +1,81 @@
+name: Build APK
+
+on:
+  workflow_dispatch:
+  push:
+    paths: ["navbar-ui.patch", ".github/workflows/build-apk.yml"]
+
+permissions:
+  contents: read
+
+env:
+  # Commit sumber yang cocok dengan navbar-ui.patch
+  UPSTREAM_REF: 09b6101a41420b9f5793aed432621fc09e38a9a0
+
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Ambil patch dari repo ini
+        uses: actions/checkout@v7
+
+      - name: Ambil source Stream Tube
+        uses: actions/checkout@v7
+        with:
+          repository: Avaneesh-Inamdar/Stream-Tube-Desktop
+          ref: ${{ env.UPSTREAM_REF }}
+          path: src
+
+      - name: Terapkan patch UI
+        run: git -C src apply --verbose "$GITHUB_WORKSPACE/navbar-ui.patch"
+
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - uses: android-actions/setup-android@v4
+        with:
+          packages: platform-tools platforms;android-36 build-tools;36.0.0
+
+      - uses: gradle/actions/setup-gradle@v5
+
+      - name: Siapkan keystore
+        env:
+          KS_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          KS_PASS: ${{ secrets.ANDROID_STORE_PASSWORD }}
+          KS_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          KS_KEYPASS: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          KS="$RUNNER_TEMP/release.jks"
+          if [ -n "$KS_BASE64" ]; then
+            echo "$KS_BASE64" | base64 --decode > "$KS"
+          else
+            echo "::warning::Secret keystore belum diisi. APK ditandatangani dengan key sementara."
+            KS_PASS=sementara123; KS_ALIAS=temp; KS_KEYPASS=sementara123
+            keytool -genkeypair -keystore "$KS" -storetype PKCS12 -alias "$KS_ALIAS" \
+              -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Temp" \
+              -storepass "$KS_PASS" -keypass "$KS_KEYPASS"
+          fi
+          {
+            echo "ANDROID_KEYSTORE_PATH=$KS"
+            echo "ANDROID_STORE_PASSWORD=$KS_PASS"
+            echo "ANDROID_KEY_ALIAS=$KS_ALIAS"
+            echo "ANDROID_KEY_PASSWORD=$KS_KEYPASS"
+          } >> "$GITHUB_ENV"
+
+      - name: Build APK
+        working-directory: src/Android/StreamTube-Android
+        run: |
+          chmod +x gradlew
+          ./gradlew assembleRelease --no-daemon --stacktrace
+
+      - name: Cek tanda tangan APK
+        run: |
+          "$ANDROID_HOME/build-tools/36.0.0/apksigner" verify --verbose src/Android/StreamTube-Android/app/build/outputs/apk/release/*.apk
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: StreamTube-APK
+          path: src/Android/StreamTube-Android/app/build/outputs/apk/release/*.apk
+          if-no-files-found: error
